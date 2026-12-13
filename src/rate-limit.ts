@@ -87,13 +87,15 @@ async function inspect(res: Response): Promise<FetchResult> {
  * fetch() with the bounded retry above. `makeInit` is called for every
  * attempt so each one gets a fresh timeout signal. `replaySafe` is true only
  * for GET. A 503 counts as throttling only when it says how long to wait.
+ * `canWait(delayMs)` returning false skips the retry (the caller has no time left for it).
  */
 export async function fetchWithRateLimitRetry(
   fetchFn: FetchFn,
   url: string,
   label: string,
   replaySafe: boolean,
-  makeInit: () => RequestInit
+  makeInit: () => RequestInit,
+  canWait: (delayMs: number) => boolean = () => true
 ): Promise<FetchResult> {
   let result = await inspect(await fetchFn(url, makeInit()));
   for (let attempt = 0; ; attempt++) {
@@ -101,7 +103,7 @@ export async function fetchWithRateLimitRetry(
     const throttled = res.status === 429 || (res.status === 503 && retryAfterMs !== undefined);
     if (!throttled || !replaySafe) return result;
     const delay = retryDelayMs(attempt, retryAfterMs);
-    if (delay === undefined) return result;
+    if (delay === undefined || !canWait(delay)) return result;
     logger.warn('Jamf asked us to slow down; retrying', { status: res.status, request: label, delayMs: delay });
     await sleep(delay);
     result = await inspect(await fetchFn(url, makeInit()));

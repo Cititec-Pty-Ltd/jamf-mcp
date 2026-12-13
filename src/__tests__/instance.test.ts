@@ -102,6 +102,49 @@ describe('errors', () => {
     expect(r.structuredContent).toMatchObject({ error: 'rate_limited', instance: 'bravo-co', retryAfterSeconds: 120 });
   });
 
+  it('skips a 429 retry whose wait would pass the call deadline', async () => {
+    LIMITS.callBudgetMs = 3000;
+    const f = fakeJamf({ [`${A} /api/v4/computers-inventory`]: json({}, 429, { 'Retry-After': '5' }) });
+    const r = await search('alpha');
+    expect(r.structuredContent).toMatchObject({ error: 'rate_limited', instance: 'alpha', retryAfterSeconds: 5 });
+    expect(f.apiCalls(A)).toHaveLength(1);
+  });
+
+  it('does not send a request that waited in the queue past the call deadline', async () => {
+    LIMITS.maxConcurrent = 1;
+    let n = 0;
+    const f = fakeJamf({
+      [`${A} /api/v4/computers-inventory`]: () => {
+        if (++n === 1) t += 50_000; // the first request takes longer than the whole call budget
+        return inventory([mac(1)]);
+      },
+    });
+    const [, second] = await Promise.all([search('alpha'), search('alpha')]);
+    expect(second.structuredContent).toMatchObject({ error: 'timed_out', instance: 'alpha' });
+    expect(f.apiCalls(A)).toHaveLength(1);
+  });
+
+  it('counts a response body that fails part-way as a network failure', async () => {
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }));
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const f = fakeJamf({ [`${A} /api/v4/computers-inventory`]: broken });
+    for (let i = 0; i < 5; i++) {
+      const r = await search('alpha');
+      expect(r.structuredContent).toMatchObject({ error: 'unreachable', instance: 'alpha' });
+      expect(textOf(r)).toContain('UND_ERR_SOCKET');
+    }
+    const before = f.apiCalls(A).length;
+    expect(textOf(await search('alpha'))).toMatch(/\[alpha\] unreachable: 5 failures in a row/);
+    expect(f.apiCalls(A).length).toBe(before);
+  });
+
   it('never returns the client secret or a token in an error', async () => {
     setFetchForTests(async (u) => {
       if (u.includes('oauth')) return token('very-secret-bearer-token');

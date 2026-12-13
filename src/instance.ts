@@ -211,24 +211,27 @@ export class JamfInstance {
     }).toString();
     // /api/v1/oauth/token is current; /api/oauth/token is the older path still served.
     for (const path of ['/api/v1/oauth/token', '/api/oauth/token']) {
-      const timeout = this.remaining(deadline);
+      this.remaining(deadline);
       let res: Response;
+      let text: string;
       try {
+        // The time left is read when the pacer lets the request go, not before it queues.
         res = await this.pacer.run(() =>
           doFetch(`${this.config.base}${path}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
             body,
             redirect: 'error',
-            signal: AbortSignal.timeout(timeout),
+            signal: AbortSignal.timeout(this.remaining(deadline)),
           })
         );
+        text = await res.text();
       } catch (err) {
+        if (err instanceof JamfError) throw err;
         const { kind, detail } = this.describeNetworkError(err);
         this.noteFailure(detail);
         throw new JamfError(this.name, kind, `token request ${detail}`);
       }
-      const text = await res.text().catch(() => '');
       if (res.status === 404 && path === '/api/v1/oauth/token') continue;
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         // Never retried: a refused client stays refused, and repeated tries look like an attack.
@@ -277,18 +280,29 @@ export class JamfInstance {
 
     for (let attempt = 0; ; attempt++) {
       const token = await this.getToken(opts.deadline);
-      const timeout = this.remaining(opts.deadline);
+      this.remaining(opts.deadline);
+      const end = opts.deadline ?? clock() + LIMITS.callBudgetMs;
       let result;
       try {
+        // Each attempt reads the time left when it is sent (after the pacer queue and any
+        // retry wait), and a retry is skipped when its wait would pass the call deadline.
         result = await this.pacer.run(() =>
-          fetchWithRateLimitRetry(doFetch, url.toString(), `${this.name} ${label}`, true, () => ({
-            method: 'GET',
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-            redirect: 'error',
-            signal: AbortSignal.timeout(timeout),
-          }))
+          fetchWithRateLimitRetry(
+            doFetch,
+            url.toString(),
+            `${this.name} ${label}`,
+            true,
+            () => ({
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+              redirect: 'error',
+              signal: AbortSignal.timeout(this.remaining(end)),
+            }),
+            (delayMs) => clock() + delayMs < end - 1000
+          )
         );
       } catch (err) {
+        if (err instanceof JamfError) throw err;
         const { kind, detail } = this.describeNetworkError(err);
         this.noteFailure(detail);
         throw new JamfError(this.name, kind, `${label} ${detail}`);
@@ -331,7 +345,15 @@ export class JamfInstance {
         void res.body?.cancel().catch(() => undefined);
         throw new JamfError(this.name, 'bad_response', `${label}: the answer is too large (${length} bytes).`, res.status);
       }
-      const text = result.body ?? (await res.text());
+      let text: string;
+      try {
+        text = result.body ?? (await res.text());
+      } catch (err) {
+        // Headers arrived but the body stalled or the connection dropped: a network failure.
+        const { kind, detail } = this.describeNetworkError(err);
+        this.noteFailure(detail);
+        throw new JamfError(this.name, kind, `${label} ${detail}`);
+      }
       if (text.length > MAX_BODY_CHARS) throw new JamfError(this.name, 'bad_response', `${label}: the answer is too large.`, res.status);
       this.noteSuccess();
       if (text.trim() === '') return {} as T;
