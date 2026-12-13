@@ -1,0 +1,8 @@
+jamf-mcp
+Copyright 2026 Cititec Pty Ltd
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+No code was copied from other projects. The choice of Jamf Pro API endpoints and
+inventory sections was informed by two MIT-licensed Jamf Software LLC projects:
+Jamf-Concepts/mcp-hub and Jamf-Concepts/jamf-cli.
