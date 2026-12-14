@@ -283,11 +283,14 @@ export class JamfInstance {
       this.remaining(opts.deadline);
       const end = opts.deadline ?? clock() + LIMITS.callBudgetMs;
       let result;
+      let body: { text?: string; error?: unknown } = {};
       try {
         // Each attempt reads the time left when it is sent (after the pacer queue and any
         // retry wait), and a retry is skipped when its wait would pass the call deadline.
-        result = await this.pacer.run(() =>
-          fetchWithRateLimitRetry(
+        // The body is read (or cancelled) before the pacer slot is given back, so slow
+        // bodies count against the per-instance concurrency limit.
+        result = await this.pacer.run(async () => {
+          const r = await fetchWithRateLimitRetry(
             doFetch,
             url.toString(),
             `${this.name} ${label}`,
@@ -299,8 +302,18 @@ export class JamfInstance {
               signal: AbortSignal.timeout(this.remaining(end)),
             }),
             (delayMs) => clock() + delayMs < end - 1000
-          )
-        );
+          );
+          const length = Number(r.res.headers.get('content-length') ?? '0');
+          if (r.body !== undefined) body = { text: r.body };
+          else if (r.res.ok && length <= MAX_BODY_CHARS) {
+            try {
+              body = { text: await r.res.text() };
+            } catch (error) {
+              body = { error };
+            }
+          } else void r.res.body?.cancel().catch(() => undefined);
+          return r;
+        });
       } catch (err) {
         if (err instanceof JamfError) throw err;
         const { kind, detail } = this.describeNetworkError(err);
@@ -314,46 +327,38 @@ export class JamfInstance {
         throw new JamfError(this.name, 'rate_limited', `${label} was rate-limited (HTTP ${res.status}). Try again in ${wait} s.`, res.status, wait);
       }
       if (res.status === 401) {
-        void res.body?.cancel().catch(() => undefined);
         this.token = undefined;
         if (attempt === 0) continue;
         throw new JamfError(this.name, 'auth_failed', `${label}: Jamf Pro did not accept a new token (HTTP 401).`, 401);
       }
       if (res.status === 403) {
-        void res.body?.cancel().catch(() => undefined);
         this.noteSuccess();
         const need = opts.privilege ? ` The API role needs "${opts.privilege}".` : ' The API role is missing a privilege for this.';
         throw new JamfError(this.name, 'forbidden', `${label} was refused (HTTP 403).${need}`, 403);
       }
       if (res.status === 404) {
-        void res.body?.cancel().catch(() => undefined);
         this.noteSuccess();
         throw new JamfError(this.name, 'not_found', `${label}: not found (HTTP 404).`, 404);
       }
       if (res.status >= 500) {
-        void res.body?.cancel().catch(() => undefined);
         const detail = `${label} failed: HTTP ${res.status}.`;
         this.noteFailure(detail);
         throw new JamfError(this.name, 'unreachable', detail, res.status);
       }
       if (!res.ok) {
-        void res.body?.cancel().catch(() => undefined);
         throw new JamfError(this.name, 'bad_response', `${label} failed: HTTP ${res.status}.`, res.status);
       }
       const length = Number(res.headers.get('content-length') ?? '0');
       if (length > MAX_BODY_CHARS) {
-        void res.body?.cancel().catch(() => undefined);
         throw new JamfError(this.name, 'bad_response', `${label}: the answer is too large (${length} bytes).`, res.status);
       }
-      let text: string;
-      try {
-        text = result.body ?? (await res.text());
-      } catch (err) {
+      if (body.error !== undefined || body.text === undefined) {
         // Headers arrived but the body stalled or the connection dropped: a network failure.
-        const { kind, detail } = this.describeNetworkError(err);
+        const { kind, detail } = this.describeNetworkError(body.error ?? new Error('no body'));
         this.noteFailure(detail);
         throw new JamfError(this.name, kind, `${label} ${detail}`);
       }
+      const text = body.text;
       if (text.length > MAX_BODY_CHARS) throw new JamfError(this.name, 'bad_response', `${label}: the answer is too large.`, res.status);
       this.noteSuccess();
       if (text.trim() === '') return {} as T;

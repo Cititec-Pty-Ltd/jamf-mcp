@@ -382,13 +382,25 @@ export const COMPUTER_SPECS: ToolSpec[] = [
       const matches: Obj[] = [];
       const names = new Set<string>();
       for (const r of fleet.items) {
+        // One entry per Mac, application and version; other copies of it on the same Mac are
+        // listed under alsoAt, so counts are Macs, not installations.
+        const seen = new Map<string, Obj>();
         for (const a of arr(r.applications).map(obj)) {
           if (!contains(a.name, needle)) continue;
           const appName = clean(a.name, 120) ?? '';
           const version = clean(a.version ?? a.shortVersion, 40) ?? 'unknown';
+          const path = clean(a.path, 200);
+          const key = `${appName} ${version}`;
+          const prev = seen.get(key);
+          if (prev) {
+            if (path) prev.alsoAt = [...((prev.alsoAt as string[] | undefined) ?? []), path].slice(0, 5);
+            continue;
+          }
           names.add(appName);
-          versions.set(`${appName} ${version}`, (versions.get(`${appName} ${version}`) ?? 0) + 1);
-          matches.push({ ...computerSummary(r, ctx.timeZone), application: appName, version, path: clean(a.path, 200) });
+          versions.set(key, (versions.get(key) ?? 0) + 1);
+          const m: Obj = { ...computerSummary(r, ctx.timeZone), application: appName, version, path };
+          seen.set(key, m);
+          matches.push(m);
         }
       }
       return compact({

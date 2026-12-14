@@ -124,6 +124,32 @@ describe('errors', () => {
     expect(f.apiCalls(A)).toHaveLength(1);
   });
 
+  it('keeps the concurrency slot until the response body has been read', async () => {
+    LIMITS.maxConcurrent = 2;
+    let open = 0;
+    let most = 0;
+    const slow = () => {
+      open++;
+      most = Math.max(most, open);
+      const body = JSON.stringify({ totalCount: 1, results: [mac(1)] });
+      return new Response(
+        new ReadableStream({
+          async pull(c) {
+            await new Promise((r) => setTimeout(r, 20));
+            c.enqueue(new TextEncoder().encode(body));
+            c.close();
+            open--;
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+    fakeJamf({ [`${A} /api/v4/computers-inventory`]: slow });
+    const results = await Promise.all(Array.from({ length: 6 }, () => search('alpha')));
+    expect(results.every((r) => !r.isError)).toBe(true);
+    expect(most).toBeLessThanOrEqual(2);
+  });
+
   it('counts a response body that fails part-way as a network failure', async () => {
     const broken = () =>
       new Response(

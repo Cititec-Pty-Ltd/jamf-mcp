@@ -203,7 +203,12 @@ describe('fleet tools', () => {
   it('jamf_find_application counts versions across Macs', async () => {
     const f = fakeJamf({
       [INV]: inventory([
-        mac(1, { applications: [{ name: 'Google Chrome.app', version: '131.0', path: '/Applications/Google Chrome.app' }] }),
+        mac(1, {
+          applications: [
+            { name: 'Google Chrome.app', version: '131.0', path: '/Applications/Google Chrome.app' },
+            { name: 'Google Chrome.app', version: '131.0', path: '/Users/user1/Applications/Google Chrome.app' },
+          ],
+        }),
         mac(2, { applications: [{ name: 'Google Chrome.app', version: '131.0' }, { name: 'Safari.app', version: '18' }] }),
         mac(3, { applications: [{ name: 'Google Chrome.app', version: '120.1' }] }),
       ]),
@@ -211,6 +216,8 @@ describe('fleet tools', () => {
     const d = dataOf(await call('jamf_find_application', { instance: 'alpha', name: 'chrome.app' }));
     expect(d.macsWithIt).toBe(3);
     expect(d.versions).toEqual([{ version: 'Google Chrome.app 131.0', count: 2 }, { version: 'Google Chrome.app 120.1', count: 1 }]);
+    expect(d.computersList).toHaveLength(3);
+    expect(d.computersList[0]).toMatchObject({ id: '1', path: '/Applications/Google Chrome.app', alsoAt: ['/Users/user1/Applications/Google Chrome.app'] });
     expect(f.apiCalls(A).at(-1)!.url.searchParams.getAll('section')).toContain('APPLICATIONS');
   });
 
