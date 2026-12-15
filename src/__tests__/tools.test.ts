@@ -276,6 +276,30 @@ describe('history and MDM commands', () => {
     const filter = f.apiCalls(A).find((c) => c.path === '/api/v2/mdm/commands')!.url.searchParams.get('filter')!;
     expect(filter).toMatch(/^dateSent=ge=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   });
+
+  it('jamf_list_mdm_commands labels app IDs and last-updated times by what they are', async () => {
+    const mid = '00000000-0000-0000-0000-000000000001';
+    fakeJamf({
+      [`${A} /api/v2/mdm/commands`]: json({
+        totalCount: 3,
+        results: [
+          { uuid: 'a', commandType: 'INSTALL_APPLICATION', commandState: 'ERROR', profileId: '7', dateSent: '2026-12-13T00:00:00Z', dateCompleted: '2026-12-13T00:01:00Z', client: { managementId: mid } },
+          { uuid: 'b', commandType: 'INSTALL_PROFILE', commandState: 'PENDING', profileId: '2', dateSent: '2026-12-12T00:00:00Z', dateCompleted: '2026-12-13T05:00:00Z', client: { managementId: mid } },
+          { uuid: 'c', commandType: 'ENABLE_REMOTE_DESKTOP', commandState: 'PENDING', dateSent: '2026-12-11T00:00:00Z', dateCompleted: '1970-01-01T00:00:00Z', client: { managementId: mid } },
+        ],
+      }),
+      [INV]: inventory([mac(1)]),
+    });
+    const [app, profile, never] = dataOf(await call('jamf_list_mdm_commands', { instance: 'alpha' })).commands;
+    expect(app).toMatchObject({ appId: '7', completed: expect.any(String) });
+    expect(app.profileId).toBeUndefined();
+    expect(app.lastUpdated).toBeUndefined();
+    expect(profile).toMatchObject({ profileId: '2', lastUpdated: expect.any(String) });
+    expect(profile.completed).toBeUndefined();
+    expect(profile.appId).toBeUndefined();
+    expect(never.completed).toBeUndefined();
+    expect(never.lastUpdated).toBeUndefined();
+  });
 });
 
 describe('groups, policies, profiles, patch, prestages', () => {
