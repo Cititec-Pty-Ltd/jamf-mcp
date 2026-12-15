@@ -197,6 +197,9 @@ async function scanFleet(ctx: Ctx, sections = SUMMARY_SECTIONS) {
 
 // --- Tools --------------------------------------------------------------------------------------
 
+/** MDM command states that mean the command has finished (successfully or not). */
+const FINISHED_STATES = new Set(['ACKNOWLEDGED', 'ERROR', 'COMMAND_FORMAT_ERROR']);
+
 export const COMPUTER_SPECS: ToolSpec[] = [
   {
     name: 'jamf_status',
@@ -534,15 +537,27 @@ export const COMPUTER_SPECS: ToolSpec[] = [
         commands: found.slice(0, limit).map((c) => {
           const client = obj(c.client);
           const mid = clean(client.managementId, 60);
+          const command = clean(c.commandType ?? c.command, 80);
+          const state = clean(c.commandState ?? c.status, 40);
+          // Jamf fills dateCompleted on every command: the finish time once it is done, else the
+          // time it was last updated (the epoch when never). Label it by what it is.
+          const updatedMs = toMs(c.dateCompleted);
+          const updated = updatedMs !== undefined && updatedMs > Date.UTC(2001, 0, 1) ? fmtDate(c.dateCompleted, ctx.timeZone) : undefined;
+          const finished = state !== undefined && FINISHED_STATES.has(state.toUpperCase());
+          // profileId holds the ID of the item the command is about: an app for app installs.
+          const itemId = clean(c.profileId, 20);
+          const isApp = command !== undefined && /APPLICATION/i.test(command);
           return compact({
-            command: clean(c.commandType ?? c.command, 80),
-            state: clean(c.commandState ?? c.status, 40),
+            command,
+            state,
             sent: fmtDate(c.dateSent, ctx.timeZone),
-            completed: fmtDate(c.dateCompleted, ctx.timeZone),
+            completed: finished ? updated : undefined,
+            lastUpdated: finished ? undefined : updated,
             error: clean(c.commandError ?? c.errorMessage, 300),
             clientType: clean(client.clientType, 40),
             computer: only ? undefined : mid ? names.get(mid.toLowerCase()) ?? { managementId: mid } : undefined,
-            profileId: clean(c.profileId, 20),
+            appId: isApp ? itemId : undefined,
+            profileId: isApp ? undefined : itemId,
           });
         }),
       });
