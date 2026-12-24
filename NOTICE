@@ -3,6 +3,10 @@ Copyright 2026 Cititec Pty Ltd
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-No code was copied from other projects. The choice of Jamf Pro API endpoints and
+This product includes software developed by WYRE Technology
+(https://github.com/WYRE-AI/unifi-mcp), licensed under the Apache License 2.0:
+the logger, part of the rate-limit handling, and the build and container setup.
+
+The choice of Jamf Pro API endpoints and
 inventory sections was informed by two MIT-licensed Jamf Software LLC projects:
 Jamf-Concepts/mcp-hub and Jamf-Concepts/jamf-cli.
